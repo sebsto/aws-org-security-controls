@@ -89,12 +89,26 @@ describe('Property 1: SCP Policy Construction Correctness', () => {
         // Assert Version is 2012-10-17
         expect(policy.Version).toBe('2012-10-17');
 
-        // Assert exactly 8 statements
-        expect(policy.Statement).toHaveLength(8);
+        // Assert 8 statements, plus the Bedrock region exception when the allowlist is non-empty
+        const expectedCount = props.bedrockAllowedPrincipals.length > 0 ? 9 : 8;
+        expect(policy.Statement).toHaveLength(expectedCount);
 
         // Assert all Sids are unique
         const sids = policy.Statement.map((s: any) => s.Sid);
-        expect(new Set(sids).size).toBe(8);
+        expect(new Set(sids).size).toBe(expectedCount);
+
+        // Assert the Bedrock region exception exists iff the allowlist is non-empty
+        const exceptionStmt = policy.Statement.find((s: any) => s.Sid === 'DenyBedrockInvokeOutsideApprovedRegions');
+        const regionNotAction = policy.Statement.find((s: any) => s.Sid === 'DenyOutsideApprovedRegions').NotAction;
+        if (props.bedrockAllowedPrincipals.length > 0) {
+          expect(exceptionStmt.Action).toBe('bedrock:InvokeModel*');
+          expect(exceptionStmt.Condition.StringNotEquals['aws:RequestedRegion']).toEqual(props.approvedRegions);
+          expect(exceptionStmt.Condition.ArnNotLike['aws:PrincipalArn']).toEqual(props.bedrockAllowedPrincipals);
+          expect(regionNotAction).toContain('bedrock:InvokeModel*');
+        } else {
+          expect(exceptionStmt).toBeUndefined();
+          expect(regionNotAction).not.toContain('bedrock:InvokeModel*');
+        }
 
         // Assert region restriction references exactly the input approvedRegions
         const regionStmt = policy.Statement.find((s: any) => s.Sid === 'DenyOutsideApprovedRegions');

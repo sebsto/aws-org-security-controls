@@ -16,15 +16,21 @@ describe('buildDenyServicesPolicy', () => {
     expect(policy.Version).toBe('2012-10-17');
   });
 
-  test('produces exactly 8 statements', () => {
+  test('produces 9 statements when the Bedrock allowlist is non-empty', () => {
     const policy = buildDenyServicesPolicy(baseProps) as any;
+    expect(policy.Statement).toHaveLength(9);
+  });
+
+  test('produces exactly 8 statements when the Bedrock allowlist is empty', () => {
+    const policy = buildDenyServicesPolicy({ ...baseProps, bedrockAllowedPrincipals: [] }) as any;
     expect(policy.Statement).toHaveLength(8);
   });
 
   test('all statements have unique Sids', () => {
     const policy = buildDenyServicesPolicy(baseProps) as any;
     const sids = policy.Statement.map((s: any) => s.Sid);
-    expect(new Set(sids).size).toBe(8);
+    expect(new Set(sids).size).toBe(9);
+    expect(sids).toContain('DenyBedrockInvokeOutsideApprovedRegions');
     expect(sids).toContain('DenyOutsideApprovedRegions');
     expect(sids).toContain('DenyUnapprovedRdsClasses');
     expect(sids).toContain('DenyUnapprovedEc2Types');
@@ -46,6 +52,55 @@ describe('buildDenyServicesPolicy', () => {
     expect(stmt.NotAction).toContain('support:*');
     expect(stmt.NotAction).toContain('budgets:*');
     expect(stmt.Condition.StringNotEquals['aws:RequestedRegion']).toEqual(baseProps.approvedRegions);
+  });
+
+  describe('Bedrock region exception', () => {
+    const find = (policy: any, sid: string) => policy.Statement.find((s: any) => s.Sid === sid);
+
+    test('exempts only bedrock:InvokeModel* from the region deny when allowlist is non-empty', () => {
+      const policy = buildDenyServicesPolicy(baseProps) as any;
+      const region = find(policy, 'DenyOutsideApprovedRegions');
+      expect(region.NotAction).toContain('bedrock:InvokeModel*');
+      expect(region.NotAction.filter((a: string) => a.startsWith('bedrock:'))).toEqual(['bedrock:InvokeModel*']);
+      expect(region.NotAction).not.toContain('bedrock:*');
+      expect(region.NotAction).not.toContain('bedrock:GetInferenceProfile');
+      expect(region.Condition.StringNotEquals['aws:RequestedRegion']).toEqual(baseProps.approvedRegions);
+    });
+
+    test('re-denies invoke actions outside approved regions for non-allowlisted principals', () => {
+      const policy = buildDenyServicesPolicy(baseProps) as any;
+      const stmt = find(policy, 'DenyBedrockInvokeOutsideApprovedRegions');
+      expect(stmt.Effect).toBe('Deny');
+      expect(stmt.Action).toBe('bedrock:InvokeModel*');
+      // both operators must be true for the deny to apply
+      expect(stmt.Condition.StringNotEquals['aws:RequestedRegion']).toEqual(baseProps.approvedRegions);
+      expect(stmt.Condition.ArnNotLike['aws:PrincipalArn']).toEqual(baseProps.bedrockAllowedPrincipals);
+    });
+
+    test('no exception when allowlist is empty (region deny unchanged)', () => {
+      const policy = buildDenyServicesPolicy({ ...baseProps, bedrockAllowedPrincipals: [] }) as any;
+      expect(find(policy, 'DenyBedrockInvokeOutsideApprovedRegions')).toBeUndefined();
+      const region = find(policy, 'DenyOutsideApprovedRegions');
+      expect(region.NotAction).toEqual([
+        'iam:*', 'sts:*', 'organizations:*', 'cloudfront:*', 'route53:*', 'support:*', 'budgets:*',
+      ]);
+    });
+
+    test('other Bedrock actions and non-Bedrock actions remain subject to the region deny', () => {
+      const policy = buildDenyServicesPolicy(baseProps) as any;
+      const region = find(policy, 'DenyOutsideApprovedRegions');
+      // NotAction lists only exemptions; anything not listed (e.g. bedrock:GetInferenceProfile,
+      // bedrock:CreateModelCustomizationJob, ec2:RunInstances) is denied outside approved regions.
+      const exempt = (action: string) =>
+        region.NotAction.some((p: string) =>
+          new RegExp('^' + p.replace(/\*/g, '.*') + '$').test(action));
+      expect(exempt('bedrock:InvokeModel')).toBe(true);
+      expect(exempt('bedrock:InvokeModelWithResponseStream')).toBe(true);
+      expect(exempt('bedrock:Converse')).toBe(false);
+      expect(exempt('bedrock:GetInferenceProfile')).toBe(false);
+      expect(exempt('bedrock:CreateModelCustomizationJob')).toBe(false);
+      expect(exempt('ec2:RunInstances')).toBe(false);
+    });
   });
 
   test('RDS class restriction uses StringNotEquals condition', () => {
@@ -118,6 +173,17 @@ describe('buildDenyServicesPolicy', () => {
     expect(() => buildDenyServicesPolicy(propsLarge)).toThrow(
       /exceeds 5120 character maximum/
     );
+  });
+
+  test('policy with a realistic allowlist (incl. the exception statement) stays within 5120 characters', () => {
+    const props = {
+      ...baseProps,
+      bedrockAllowedPrincipals: [
+        'arn:aws:iam::485207643328:role/strands-factory-dev-agent-runtime-exec',
+        'arn:aws:iam::485207643328:role/aws-reserved/sso.amazonaws.com/*/AWSReservedSSO_AdministratorAccess_*',
+      ],
+    };
+    expect(JSON.stringify(buildDenyServicesPolicy(props)).length).toBeLessThanOrEqual(5120);
   });
 
   test('does not throw when policy is within 5120 characters', () => {

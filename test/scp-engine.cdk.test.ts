@@ -51,4 +51,25 @@ describe('ScpEngine CDK Assertions', () => {
     });
   });
 
+  test('Content includes the Bedrock region exception statement when allowlist is non-empty', () => {
+    const app = new cdk.App();
+    const stack = new cdk.Stack(app, 'TestStackAllowlist');
+    new ScpEngine(stack, 'ScpEngine', {
+      approvedRegions: ['eu-west-1', 'us-east-1'],
+      allowedRdsClasses: ['db.t3.micro'],
+      allowedEc2Types: ['t4g.nano'],
+      bedrockAllowedPrincipals: ['arn:aws:iam::123456789012:role/BedrockUser'],
+      organizationRootId: 'r-abc1',
+    });
+    Template.fromStack(stack).hasResourceProperties('AWS::Organizations::Policy', {
+      Content: Match.objectLike({
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Sid: 'DenyBedrockInvokeOutsideApprovedRegions',
+            Action: 'bedrock:InvokeModel*',
+          }),
+        ]),
+      }),
+    });
+  });
 });

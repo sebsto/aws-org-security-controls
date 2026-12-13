@@ -66,7 +66,7 @@ The app is split into two kinds of stacks:
 
 | Component | Stack | What It Does |
 |-----------|-------|-------------|
-| **DenyServices SCP** | Global | 8 deny statements attached to the org root — blocks unapproved regions, oversized instances, CloudTrail tampering, root usage, IAM user creation, SageMaker, unauthorized Bedrock access |
+| **DenyServices SCP** | Global | 8 deny statements attached to the org root (9 when `bedrockAllowedPrincipals` is non-empty) — blocks unapproved regions, oversized instances, CloudTrail tampering, root usage, IAM user creation, SageMaker, unauthorized Bedrock access |
 | **Organization CloudTrail** | Global | Management events from all accounts → S3 bucket + default EventBridge bus |
 | **Watchdog Lambda** | Global | Runs every Friday, assumes into member accounts, stops waste, emails a report |
 | **18 EventBridge Rules** | Regional (×N) | Pattern-match security events → Notifier Lambda |
@@ -108,6 +108,8 @@ All behavior is customizable through two files:
   }
 }
 ```
+
+`bedrockAllowedPrincipals` (ARN patterns matched against `aws:PrincipalArn`) lists the only principals allowed to use Bedrock. When it is non-empty these principals are also exempt from the region restriction for `bedrock:InvokeModel*` only (`InvokeModel`, `InvokeModelWithResponseStream`, and therefore `Converse`/`ConverseStream`), because cross-region inference profiles (e.g. `eu.*`) route to regions outside `approvedRegions`. This adds a ninth statement, `DenyBedrockInvokeOutsideApprovedRegions`. All other Bedrock actions (including `bedrock:GetInferenceProfile`) and all other principals stay region-restricted. When the list is empty there is no exception and all Bedrock access is denied.
 
 **`.env`** (not committed, account-specific):
 

@@ -2,8 +2,11 @@ import { Construct } from 'constructs';
 import * as organizations from 'aws-cdk-lib/aws-organizations';
 import { ScpEngineProps } from './types';
 
+const BEDROCK_INVOKE_ACTIONS = 'bedrock:InvokeModel*';
+
 /**
- * Builds the DenyServices SCP policy document containing 7 deny statements.
+ * Builds the DenyServices SCP policy document containing 8 deny statements
+ * (9 when `bedrockAllowedPrincipals` is non-empty: see the Bedrock region exception).
  * Validates configuration at synthesis time.
  */
 export function buildDenyServicesPolicy(props: ScpEngineProps): object {
@@ -15,18 +18,44 @@ export function buildDenyServicesPolicy(props: ScpEngineProps): object {
   const statements: object[] = [];
 
   // Statement 1: Deny actions outside approved regions (excluding global services)
+  //
+  // Bedrock region exception: cross-region inference profiles (e.g. eu.*) route
+  // requests to regions outside approvedRegions, so allowlisted principals must be
+  // able to invoke models anywhere. A single Deny cannot express "this action only
+  // for these principals" (a NotAction exemption applies to everyone), so when the
+  // allowlist is non-empty the invoke actions are exempted from this statement and
+  // re-denied by DenyBedrockInvokeOutsideApprovedRegions for everyone else.
+  //
+  // Only bedrock:InvokeModel* is exempted (InvokeModel, InvokeModelWithResponseStream;
+  // Converse/ConverseStream are authorised by those same actions).
+  // bedrock:GetInferenceProfile is NOT exempted: it is a control-plane call made in the
+  // caller's own region and is not part of the cross-region routing of an invocation.
+  //
+  // Region-deny truth table (Deny = region restriction denies; "approved" = region in approvedRegions):
+  //   allowlist | action             | principal   | region     | region-denied?
+  //   ----------+--------------------+-------------+------------+---------------
+  //   empty     | any non-global     | any         | unapproved | yes (Statement 1, as before)
+  //   non-empty | other non-global   | any         | unapproved | yes (Statement 1)
+  //   non-empty | bedrock:InvokeModel*| allowlisted | any        | no  (skipped by S1; S1b needs principal NOT allowlisted)
+  //   non-empty | bedrock:InvokeModel*| other       | unapproved | yes (S1b)
+  //   non-empty | bedrock:InvokeModel*| other       | approved   | no (but DenyBedrockUnauthorized denies)
+  const hasBedrockException = props.bedrockAllowedPrincipals.length > 0;
+  const regionNotAction = [
+    'iam:*',
+    'sts:*',
+    'organizations:*',
+    'cloudfront:*',
+    'route53:*',
+    'support:*',
+    'budgets:*',
+  ];
+  if (hasBedrockException) {
+    regionNotAction.push(BEDROCK_INVOKE_ACTIONS);
+  }
   statements.push({
     Sid: 'DenyOutsideApprovedRegions',
     Effect: 'Deny',
-    NotAction: [
-      'iam:*',
-      'sts:*',
-      'organizations:*',
-      'cloudfront:*',
-      'route53:*',
-      'support:*',
-      'budgets:*',
-    ],
+    NotAction: regionNotAction,
     Resource: '*',
     Condition: {
       StringNotEquals: {
@@ -34,7 +63,23 @@ export function buildDenyServicesPolicy(props: ScpEngineProps): object {
       },
     },
   });
-
+  if (hasBedrockException) {
+    // Both operators must be true to deny: unapproved region AND principal not allowlisted
+    statements.push({
+      Sid: 'DenyBedrockInvokeOutsideApprovedRegions',
+      Effect: 'Deny',
+      Action: BEDROCK_INVOKE_ACTIONS,
+      Resource: '*',
+      Condition: {
+        StringNotEquals: {
+          'aws:RequestedRegion': props.approvedRegions,
+        },
+        ArnNotLike: {
+          'aws:PrincipalArn': props.bedrockAllowedPrincipals,
+        },
+      },
+    });
+  }
   // Statement 2: Deny unapproved RDS instance classes
   statements.push({
     Sid: 'DenyUnapprovedRdsClasses',

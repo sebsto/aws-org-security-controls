@@ -18,8 +18,11 @@
   "context": {
     "approvedRegions": ["eu-west-1", "eu-west-3", "eu-central-1", "us-east-1"],
     "allowedRdsClasses": [ ],
-    "allowedEc2Types": ["t4g.nano", "t4g.micro"],
-    "bedrockAllowedPrincipals": [],
+    "allowedEc2Types": ["m7g.large", "t4g.nano", "t4g.micro"],
+    "bedrockAllowedPrincipals": [
+      "arn:aws:iam::485207643328:role/strands-factory-dev-agent-runtime-exec",
+      "arn:aws:iam::485207643328:role/aws-reserved/sso.amazonaws.com/*AWSReservedSSO_AdministratorAccess_*"
+    ],
     "watchdogScheduleHour": 18
   }
 }
