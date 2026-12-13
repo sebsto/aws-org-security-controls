@@ -7,7 +7,7 @@
 #
 # AWS_PROFILE selects the credentials/account. Override on the command line:
 #   make deploy AWS_PROFILE=other-profile
-AWS_PROFILE ?= seb
+AWS_PROFILE ?= default
 export AWS_PROFILE
 
 .DEFAULT_GOAL := help
